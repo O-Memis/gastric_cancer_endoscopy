@@ -46,26 +46,27 @@ the run's artifacts in `mlflow/`. <br>
 | Run (model / image size) | Regime | Evaluation | Key settings | Accuracy | Macro P / R / F1 |
 |---|---|---|---|---|---|
 | ViT-Small / 224 | balanced | holdout 80/10/10 | ep 100, bs 16 | 0.8865 (test) | 0.7430 / 0.7171 / 0.7279 |
-| ViT-Small / 224 | balanced | 5-fold CV | ep 100, bs 16 | 0.8941 median (0.8781–0.9063) | 0.7653 / 0.7276 / 0.7419 |
+| ViT-Small / 224 | balanced | 5-fold CV | ep 100, bs 16 | 0.8934 ± 0.0094 mean | 0.7588 / 0.7222 / 0.7354 (means) |
 | ViT-Small / 384 | balanced | holdout 80/10/10 | ep 100, bs 16 | 0.9061 (test) | 0.7865 / 0.7743 / 0.7798 |
 | ViT-Small / 224 | unbalanced | holdout 80/10/10 | ep 100, bs 16 | 0.8889 (test) | 0.7580 / 0.7397 / 0.7462 |
 | ViT-Small / 224 | unbalanced | holdout 80/10/10 | ep 100, bs 32 | 0.8998 (test) | 0.7709 / 0.7293 / 0.7470 |
-| ViT-Small / 224 | unbalanced | 5-fold CV | ep 60, bs 32 | 0.9075 median (0.8847–0.9125) | 0.7811 / 0.7558 / 0.7666 |
-| ViT-Small / 384 | balanced | 5-fold CV | ep 60, bs 32 | 0.9130 median (0.8900–0.9191) | 0.7881 / 0.7734 / 0.7793 |
+| ViT-Small / 224 | unbalanced | 5-fold CV | ep 60, bs 32 | 0.9036 ± 0.0098 mean | 0.7744 / 0.7456 / 0.7569 (means) |
+| ViT-Small / 384 | balanced | 5-fold CV | ep 60, bs 32 | 0.9090 ± 0.0102 mean | 0.7861 / 0.7653 / 0.7732 (means) |
 
 <br><br>
 
 ## Comparison with the source article
 
-The article reports median (range) over five patient-wise folds. Its best 4-class results
+The article reports median (range) over five patient-wise folds, while our runs below are
+reported as mean ± standard deviation over the same five folds. Its best 4-class results
 were obtained with MobileNet. <br>
 CV rows below are directly comparable; holdout rows are
 single-split screening results. <br>
 
-| Setting | Article (MobileNet, 5-fold CV) acc / F1-macro | Ours (best, 5-fold CV) acc / F1-macro |
+| Setting | Article's (MobileNet, 5-fold CV) acc / F1-macro | This work (5-fold CV, mean ± SD) acc / F1-macro |
 |---|---|---|
-| 4-class, balanced sampling | 86.04 (83.93–87.08) / 70.80 | **91.30 / 77.93** (ViT-Small/384) |
-| 4-class, unbalanced sampling | 88.49 (86.58–90.43) / 67.30 | **90.75 / 76.66** (ViT-Small/224) |
+| 4-class, balanced sampling | 86.04 (83.93–87.08) / 70.80 | **0.9090 ± 0.0102 / 0.7732 ± 0.0264** (ViT-Small/384) |
+| 4-class, unbalanced sampling | 88.49 (86.58–90.43) / 67.30 | **0.9036 ± 0.0098 / 0.7569 ± 0.0309** (ViT-Small/224) |
 | 3-class (EGC+HGIN merged), unbalanced | 93.67 / 92.17 | not yet run |
 
 <br>
