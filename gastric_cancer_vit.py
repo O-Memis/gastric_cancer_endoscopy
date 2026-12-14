@@ -2,8 +2,7 @@
 GASTRIC CANCER ENDOSCOPY CLASSIFICATION - ViT (timm, PyTorch)
 
 4-class classification of the gastric precancerous cascade on the EndoWLI-NBI
-ME-NBI dataset (Wang et al., Scientific Data 13:1307, 2026, DOI
-10.1038/s41597-026-07567-8). 
+ME-NBI dataset 
 
 Expected layout (paths are resolved relative to this file):
     gastric_cancer_endoscopy/
@@ -62,17 +61,23 @@ torch.backends.cudnn.benchmark = False
 BASE_DIR = pathlib.Path(__file__).resolve().parent                 # gastric_cancer_endoscopy/
 DATA_DIR = BASE_DIR / "data"
 MLFLOW_DIR = BASE_DIR / "mlflow"
-SPLITS_DIR = BASE_DIR.parent / "logs" / "splits"
-RUNS_OUT_DIR = BASE_DIR.parent / "logs" / "run_outputs"   
+SPLITS_DIR = BASE_DIR.parent / "logs" / "splits"   # logs/ holds knowledge & split files only, no code outputs
 MLFLOW_DIR.mkdir(exist_ok=True)
 SPLITS_DIR.mkdir(parents=True, exist_ok=True)
-RUNS_OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def artifact_dir():
+    """Directory of the ACTIVE mlflow run's artifacts (files saved here are the run's artifacts).
+    No other output location is used: code outputs live only inside mlflow runs."""
+    from urllib.parse import urlparse, unquote
+    return pathlib.Path(unquote(urlparse(mlflow.active_run().info.artifact_uri).path).lstrip("/"))
 
 
 
 # Data
 label_mapping = {"EGC": 0, "HGIN": 1, "LGIN": 2, "IM&CG": 3}
 classes = ["EGC", "HGIN", "LGIN", "IM&CG"]
+
 
 use_3class = False            # optional 3-class run: EGC+HGIN merged into one class
 if use_3class:
@@ -83,7 +88,7 @@ num_classes = len(classes)
 
 
 # ----Splitting: patient-wise (never image-wise) to avoid leakage
-use_cv = False               
+use_cv = True               
 n_folds = 5
 test_fraction = 0.10
 val_fraction = 0.10
@@ -97,22 +102,23 @@ weight_mode = "balanced_weights" if use_balanced_weights else "unbalanced_weight
 
 
 # ----Model 
-model_name = "vit_small_patch16_224"   # pretrained weights are 224px
+model_name = "vit_small_patch16_384"   # pretrained weights are 224px; img_size below adapts them (timm interpolates pos-embeddings)
 pretrained = True
 
 
 
 # ----Optimization
-epochs = 100
-batch_size = 16               # 16 to stay well below the 8 GB VRAM limit
+epochs = 60
+batch_size = 32               # benchmarked peak ~4.4 GB VRAM allocated with 384 image-size model
 lr = 1e-4
 weight_decay = 1e-4
 patience = 30                 # early stopping on validation macro-F1
+min_best_epoch = 25           # best-val checkpoint is only accepted when epoch > min_best_epoch (no premature weights)
 
 
 
-# Image size / normalization 
-img_size = 224
+# ----Image size / normalization 
+img_size = 384
 norm_mean = [0.5984658002853394, 0.3079698085784912, 0.24672217667102814]
 norm_std = [0.19015902280807495, 0.14778202772140503, 0.11925168335437775]
 
@@ -131,7 +137,7 @@ mlflow.set_experiment("gastric_cancer_endoscopy")
 
 all_params = {"model_name": model_name, "pretrained": pretrained, "num_classes": num_classes,
               "epochs": epochs, "batch_size": batch_size, "lr": lr, "weight_decay": weight_decay,
-              "patience": patience, "seed": seed, "use_cv": use_cv, "n_folds": n_folds,
+              "patience": patience, "min_best_epoch": min_best_epoch, "seed": seed, "use_cv": use_cv, "n_folds": n_folds,
               "test_fraction": test_fraction, "val_fraction": val_fraction,
               "use_balanced_weights": use_balanced_weights, "weight_mode": weight_mode,
               "use_3class": use_3class, "img_size": img_size,
@@ -200,7 +206,7 @@ counts = patients_df.groupby("label_name")["n_images"].sum().to_dict()
 for k, v in expected.items():
     assert counts.get(k) == v, f"{k}: expected {v} images, found {counts.get(k)}"
 assert len(patients_df) == 868, f"expected 868 patients, found {len(patients_df)}"
-print("Sanity check OK: 11,971 images / 868 patients match the paper.")
+print("Sanity check OK: 11,971 images / 868 patients")
 
 
 
@@ -370,6 +376,8 @@ def train_with_early_stopping(model, train_loader, val_loader, weights_path, log
             mlflow.log_metrics({f"val_{k}": v for k, v in va.items()}, step=epoch)
             print(f"Epoch {epoch+1:3d}/{epochs} | train loss {tr['loss']:.4f} acc {tr['accuracy']:.4f} | "
                   f"val loss {va['loss']:.4f} acc {va['accuracy']:.4f} f1_macro {va['f1_macro']:.4f}")
+        if epoch + 1 <= min_best_epoch:
+            continue  # before the threshold: no checkpoint saved, no early-stopping counting
         if va["f1_macro"] > best_f1:
             best_f1, best_epoch, bad_epochs = va["f1_macro"], epoch + 1, 0
             best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
@@ -382,20 +390,21 @@ def train_with_early_stopping(model, train_loader, val_loader, weights_path, log
                 break
 
     if best_state is None:
-        raise RuntimeError("Training did not produce a best model checkpoint.")
+        raise RuntimeError(f"No epoch > {min_best_epoch} improved val macro-F1; no checkpoint produced.")
     model.load_state_dict(best_state)
     return model, best_epoch
 
 
-def train_single_split(run_name, run_dir):
+def train_single_split(run_name):
     # one mlflow run per execution: this run stays open through cells 8-9 and is ended there
     mlflow.start_run(run_name=run_name)
     mlflow.log_params({**all_params, "params_M": round(n_params, 1)})
-    weights_path = run_dir / "best_model.pt"
+    weights_dir = artifact_dir() / "weights"
+    weights_dir.mkdir(parents=True, exist_ok=True)
+    weights_path = weights_dir / "best_model.pt"
     trained_model, best_epoch = train_with_early_stopping(
         model, train_loader, val_loader, weights_path=weights_path, log_epoch_metrics=True)
     mlflow.log_metric("best_epoch", best_epoch)
-    mlflow.log_artifact(str(weights_path), artifact_path="weights")
     return trained_model
 
 
@@ -426,9 +435,7 @@ def evaluate(model, loader):
 if not use_cv:
     run_name = (f"{model_name}{'_3class' if use_3class else ''}_{weight_mode}_"
                 f"{datetime.now():%Y%m%d_%H%M%S}")
-    run_dir = RUNS_OUT_DIR / run_name
-    run_dir.mkdir(parents=True, exist_ok=True)
-    model = train_single_split(run_name, run_dir)
+    model = train_single_split(run_name)
 
 
 
@@ -450,7 +457,7 @@ def plot_confusion(cm, title, path):
     plt.close(fig)
 
 
-def final_evaluation(model, loader, tag, run_dir):
+def final_evaluation(model, loader, tag):
     labels, preds = evaluate(model, loader)
     m = compute_metrics(labels, preds)
     print(f"\n[{tag}] overall accuracy {m['accuracy']:.4f} | "
@@ -458,19 +465,21 @@ def final_evaluation(model, loader, tag, run_dir):
           f"micro P/R/F1 {m['precision_micro']:.4f}/{m['recall_micro']:.4f}/{m['f1_micro']:.4f}")
     print(classification_report(labels, preds, target_names=classes, zero_division=0))
     cm = confusion_matrix(labels, preds)
-    cm_path = run_dir / f"confusion_matrix_{tag}.png"
+    figures_dir = artifact_dir() / "figures"
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    cm_path = figures_dir / f"confusion_matrix_{tag}.png"
     plot_confusion(cm, f"Confusion matrix ({tag}) - {model_name}", cm_path)
     return m, cm, cm_path, (labels, preds)
 
 
 if not use_cv:
-    # same mlflow run as training (started in cell 7)
-    test_metrics, test_cm, cm_path, (test_labels, test_preds) = final_evaluation(model, test_loader, "test", run_dir)
+    # same mlflow run as training (started in cell 7); files are saved directly into the run's artifacts
+    test_metrics, test_cm, cm_path, (test_labels, test_preds) = final_evaluation(model, test_loader, "test")
     mlflow.log_metrics({f"test_{k}": v for k, v in test_metrics.items()})
-    mlflow.log_artifact(str(cm_path), artifact_path="figures")
-    report_path = run_dir / "classification_report_test.txt"
+    reports_dir = artifact_dir() / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = reports_dir / "classification_report_test.txt"
     report_path.write_text(classification_report(test_labels, test_preds, target_names=classes, zero_division=0))
-    mlflow.log_artifact(str(report_path), artifact_path="reports")
 
 
 
@@ -496,12 +505,13 @@ if not use_cv:
         ax.axis("off")
     fig.suptitle(f"GT vs prediction on test set - {model_name}")
     fig.tight_layout()
-    overlay_path = run_dir / "test_overlays.png"
+    figures_dir = artifact_dir() / "figures"
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    overlay_path = figures_dir / "test_overlays.png"
     fig.savefig(overlay_path, dpi=150)
     plt.close(fig)
-    mlflow.log_artifact(str(overlay_path), artifact_path="figures")
     mlflow.end_run()
-    print(f"Run '{run_name}' finished. Local copies in {run_dir}; mlflow artifacts under the run's weights/, figures/, reports/")
+    print(f"Run '{run_name}' finished. All outputs are inside this mlflow run's artifacts (weights/, figures/, reports/)")
 
 
 
@@ -515,9 +525,9 @@ if use_cv:
     all_cm = np.zeros((num_classes, num_classes))
     run_name = (f"{model_name}{'_3class' if use_3class else ''}_{weight_mode}_"
                 f"cv{n_folds}_{datetime.now():%Y%m%d_%H%M%S}")
-    run_dir = RUNS_OUT_DIR / run_name
-    run_dir.mkdir(parents=True, exist_ok=True)
     with mlflow.start_run(run_name=run_name):
+        figures_dir = artifact_dir() / "figures"
+        figures_dir.mkdir(parents=True, exist_ok=True)
         mlflow.log_params({**all_params, "params_M": round(n_params, 1)})
         for fold in range(n_folds):
             train_df = cv_patients_df[cv_patients_df["cv_fold"] != fold]
@@ -561,32 +571,28 @@ if use_cv:
                         color="white" if cm_avg[i, j] > 50 else "black")
         fig.colorbar(im)
         fig.tight_layout()
-        cm_avg_path = run_dir / "cv_confusion_matrix_avg.png"
+        cm_avg_path = figures_dir / "cv_confusion_matrix_avg.png"
         fig.savefig(cm_avg_path, dpi=200)
         plt.close(fig)
 
-        metric_names = ["accuracy", "f1_macro", "f1_micro"]
-        fig, ax = plt.subplots(figsize=(8, 5))
+        metric_names = ["accuracy", "precision_macro", "recall_macro", "f1_macro", "f1_micro"]
+        fig, ax = plt.subplots(figsize=(10, 5))
         x = np.arange(n_folds)
-        width = 0.25
+        width = 0.16
         for mi, name in enumerate(metric_names):
             vals = [m[name] for m in fold_metrics]
-            ax.bar(x + (mi - 1) * width, vals, width, label=name,
-                   yerr=None)
+            ax.bar(x + (mi - (len(metric_names) - 1) / 2) * width, vals, width, label=name)
             mean_v = float(np.mean(vals))
             ax.hlines(mean_v, -0.5, n_folds - 0.5, linestyles="dashed", colors=f"C{mi}", alpha=0.6)
         ax.set_xticks(x, [f"fold {f+1}" for f in range(n_folds)])
         ax.set_ylabel("value"); ax.set_ylim(0, 1.05)
         ax.set_title(f"Per-fold metrics with mean (dashed) - {model_name}")
-        ax.legend()
+        ax.legend(ncol=5, fontsize=8)
         fig.tight_layout()
-        folds_path = run_dir / "cv_fold_metrics.png"
+        folds_path = figures_dir / "cv_fold_metrics.png"
         fig.savefig(folds_path, dpi=200)
         plt.close(fig)
 
-        mlflow.log_artifact(str(cm_avg_path), artifact_path="figures")
-        mlflow.log_artifact(str(folds_path), artifact_path="figures")
-        
-        print(f"CV plots: local copies in {run_dir}; mlflow artifacts under the run's figures/")
+        print(f"CV plots saved inside this mlflow run's artifacts/figures/")
 
 

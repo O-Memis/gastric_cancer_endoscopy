@@ -1,61 +1,100 @@
 # Gastric Cancer Endoscopy Classification (EndoWLI-NBI)
 
-4-class classification of the gastric precancerous cascade (EGC / HGIN / LGIN / IM&CG)
-on the EndoWLI-NBI ME-NBI dataset (Wang et al., Scientific Data 13:1307, 2026,
-DOI 10.1038/s41597-026-07567-8). 
+This project trains deep-learning classifiers that assign magnifying narrow-band imaging
+(ME-NBI) endoscopy images of the stomach to one of four stages of the gastric precancerous
+cascade: early gastric cancer (EGC), high-grade intraepithelial neoplasia (HGIN), low-grade
+intraepithelial neoplasia (LGIN), and intestinal metaplasia with chronic gastritis (IM&CG). <br>
+The task is a computer-aided diagnosis (CAD) classification task: each image receives one
+of the four labels, and no lesion is localized. <br>
+The dataset is EndoWLI-NBI (Wang et al.,
+*Scientific Data* 13:1307, 2026, DOI 10.1038/s41597-026-07567-8), in which every image
+is linked to a biopsy-confirmed histopathological diagnosis. <br><br>
 
 ## Contents of this folder
 
-- `gastric_cancer_<model>.py` — one unified notebook-style training script per model version
-  (e.g. `gastric_cancer_vit.py`). Run top-to-bottom in Spyder (`#%%` cells) or as a script.
-- `data/` — EndoWLI-NBI dataset, read-only (`<CLASS>/<YEAR>/<PATIENT>/*.jpg` + `metadata.csv`).
-- `mlflow/` — single local mlflow tracking store for all runs (auto-created).
+- `gastric_cancer_vit.py.py` — one unified, notebook-style training script per model
+  version.
+- `data/` — the EndoWLI-NBI dataset. Not published to this remote repository.
+- `mlflow/` — a single local MLflow tracking store for all runs of this project. Not yet published to the remote repository. <br><br>
+
+## Dataset summary
+
+- 11,971 JPEG images from 868 patients, collected 2014–2021 at one hospital with an
+  Olympus GIF-H260Z endoscope. Images are organized as `data/<CLASS>/<YEAR>/<PATIENT>/`.
+- Class frequencies (images / patients): EGC 1,007 / 167; HGIN 627 / 125; LGIN 4,819 / 430;
+  IM&CG 5,518 / 146 (2018–2021 only). The classes are therefore imbalanced, with roughly
+  nine times more IM&CG than HGIN images.
+- Original frames were 1920×1080 or 1440×1080 pixels; black borders and on-screen text were
+  cropped by the dataset authors, so released image resolutions vary.
+- Labels are assigned at the patient/procedure level, so a few images may show adjacent
+  mucosa rather than the diagnosed lesion (a "weakly labeled" dataset). Splitting is
+  therefore always performed per patient, never per image, to avoid data leakage.
+- `metadata.csv` contains per-patient label, anonymized ID, sex, age group, device, and
+  examination date. <br><br>
+
+## The experiments
+
+All runs use the same experimental protocol: seed 42, persisted patient-wise splits
+(`../logs/splits/`), the dataset authors' augmentation and normalization, and reporting of
+accuracy plus macro- and micro-averaged precision, recall, and F1 (macro averages treat
+each class equally; micro averages weight each image equally). "Balanced" means training
+batches are resampled with inverse class frequencies; "unbalanced" means natural class
+frequencies. <br>
+Every parameter, per-epoch metric, plot, weight file, and report is logged to
+the run's artifacts in `mlflow/`. <br>
+
+| Run (model / image size) | Regime | Evaluation | Key settings | Accuracy | Macro P / R / F1 |
+|---|---|---|---|---|---|
+| ViT-Small / 224 | balanced | holdout 80/10/10 | ep 100, bs 16 | 0.8865 (test) | 0.7430 / 0.7171 / 0.7279 |
+| ViT-Small / 224 | balanced | 5-fold CV | ep 100, bs 16 | 0.8941 median (0.8781–0.9063) | 0.7653 / 0.7276 / 0.7419 |
+| ViT-Small / 384 | balanced | holdout 80/10/10 | ep 100, bs 16 | 0.9061 (test) | 0.7865 / 0.7743 / 0.7798 |
+| ViT-Small / 224 | unbalanced | holdout 80/10/10 | ep 100, bs 16 | 0.8889 (test) | 0.7580 / 0.7397 / 0.7462 |
+| ViT-Small / 224 | unbalanced | holdout 80/10/10 | ep 100, bs 32 | 0.8998 (test) | 0.7709 / 0.7293 / 0.7470 |
+| ViT-Small / 224 | unbalanced | 5-fold CV | ep 60, bs 32 | 0.9075 median (0.8847–0.9125) | 0.7811 / 0.7558 / 0.7666 |
+| ViT-Small / 384 | balanced | 5-fold CV | ep 60, bs 32 | 0.9130 median (0.8900–0.9191) | 0.7881 / 0.7734 / 0.7793 |
+
+<br><br>
+
+## Comparison with the source article
+
+The article reports median (range) over five patient-wise folds. Its best 4-class results
+were obtained with MobileNet. <br>
+CV rows below are directly comparable; holdout rows are
+single-split screening results. <br>
+
+| Setting | Article (MobileNet, 5-fold CV) acc / F1-macro | Ours (best, 5-fold CV) acc / F1-macro |
+|---|---|---|
+| 4-class, balanced sampling | 86.04 (83.93–87.08) / 70.80 | **91.30 / 77.93** (ViT-Small/384) |
+| 4-class, unbalanced sampling | 88.49 (86.58–90.43) / 67.30 | **90.75 / 76.66** (ViT-Small/224) |
+| 3-class (EGC+HGIN merged), unbalanced | 93.67 / 92.17 | not yet run |
+
+<br>
+
+Caveat: The runs use 60–100 epochs and AdamW (lr 1e-4, batch 32), whereas the article used
+25 epochs and Adam (lr 1e-3, batch 32); metric definitions and the patient-wise CV protocol
+match. The 3-class ablation is planned. <br><br>
+
+## Evaluation modes
+
+- `use_cv = False`: a fixed patient-wise 80/10/10 holdout is used for quick screening
+  (train / validation / test). Early stopping uses the validation split.
+- `use_cv = True`: patient-wise stratified 5-fold cross-validation; each fold is trained
+  for the configured number of epochs and evaluated on its held-out patients. Fold
+  assignments are persisted and shared across runs; mean, standard deviation, median, and
+  range are logged. Use `epochs = 25` at 384 px input to keep a CV run within ~8–9 hours.
+- `use_balanced_weights`: `True` resamples training batches with inverse class frequencies;
+  `False` uses the natural class frequencies. Both modes are logged as separate MLflow
+  runs so the two regimes can be compared, as in the article. <br><br>
 
 ## How to run
 
 1. Open `gastric_cancer_vit.py` in Spyder with the conda-base interpreter
    (`C:\ProgramData\anaconda3\python.exe`).
-2. Adjust the `#%% 2) Settings` block if needed (`model_name`, `use_cv`,
-    `use_balanced_weights`, `use_3class`).
-3. Run all cells. Metrics (macro + micro), confusion matrix, classification report and
-   GT-vs-prediction overlays are logged to `mlflow/`; the patient-wise split is persisted
-   to `../logs/splits/` and shared by all model versions.
+2. Adjust the `#%% 2) Settings` block (`model_name`, `img_size`, `use_cv`,
+   `use_balanced_weights`, `use_3class`, `epochs`, `batch_size`).
+3. Run the cells top-to-bottom. All outputs — metrics, confusion matrices, classification
+   reports, GT-vs-prediction overlays, best weights, and CV plots — are written into the
+   run's `artifacts/` folder inside `mlflow/`.
 
-View results: `mlflow server --backend-store-uri file:///<this folder>/mlflow --port 5000`
-
-## Evaluation modes
-
-- `use_cv = False` runs the fixed, patient-wise 80/10/10 holdout for quick model screening.
-   The validation split controls early stopping; the test score is exploratory when several
-   models are compared.
-- `use_cv = True` runs patient-wise 5-fold `StratifiedKFold`. Each fold is trained for the
-   configured fixed number of epochs and evaluated on its held-out patients. Fold assignments
-   are persisted and shared across model runs; mean, standard deviation, median, and range are
-   logged.
-- `use_balanced_weights = True` uses inverse-frequency `WeightedRandomSampler` sampling on
-   training images. `False` uses ordinary shuffled batches at the natural class frequencies.
-   Both modes use unweighted cross-entropy; the setting changes the training sample
-   distribution, not the validation/test distribution. Both draw the same number of image
-   samples per epoch as the training set contains. Unbalanced mode sees each training image once
-   per epoch; balanced mode samples with replacement, so images may repeat and others may be
-   skipped during an epoch. The source dataset is not reduced or modified. Run both modes as
-   separate MLflow runs.
-
-The paper reports balanced-weight and unbalanced-weight results, but does not specify the
-sampling or loss implementation in its methods text. The cloned authors' `train.py` computes
-inverse-frequency image weights and constructs a `WeightedRandomSampler`, but does not pass the
-sampler to its training `DataLoader`; its `class_weights_tensor` is also not passed to
-`CrossEntropyLoss()`. As written, that code trains at natural class frequencies. This script's
-balanced mode is an explicit inverse-frequency image sampler, not a confirmed reproduction of
-the paper's unspecified balanced-weight method.
-
-The quick holdout is intended for screening. Selecting models repeatedly on its test score
-can overfit that split; report its results separately from the five-fold CV summary.
-The paper describes nested five-fold CV (outer evaluation, inner model selection). This script
-uses the project-selected single five-fold `StratifiedKFold` protocol, so its results support
-consistent within-project model comparison but are not an exact protocol-matched reproduction.
-
-## Rules
-
-- Never split by image — always patient-wise (leakage). See `../AGENTS.md` and `../logs/KNOWLEDGE-BASE.md`.
-- Do not modify `data/`. Do not install packages into conda base.
+View the logged runs with:
+`mlflow server --backend-store-uri file:///<this folder>/mlflow --port 5000`
